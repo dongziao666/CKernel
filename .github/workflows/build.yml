@@ -1,0 +1,66 @@
+name: Build CKernel DEB
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: |
+          if [ -f CKernel.zip ]; then unzip -o CKernel.zip; fi
+
+      - name: Install tools
+        run: brew install xcodegen ldid dpkg
+
+      - name: Generate Xcode project
+        working-directory: CKernel
+        run: xcodegen generate
+
+      - name: Build app
+        working-directory: CKernel
+        run: |
+          xcodebuild -project CKernel.xcodeproj -scheme CKernel \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            ARCHS=arm64e ONLY_ACTIVE_ARCH=NO \
+            CONFIGURATION_BUILD_DIR=build/Release-iphoneos \
+            build
+
+      - name: Package deb
+        working-directory: CKernel
+        run: |
+          APP=build/Release-iphoneos/CKernel.app
+          codesign --force --sign - --entitlements Support/CKernel.entitlements "$APP/CKernel" || true
+          mkdir -p build/deb/Applications build/deb/DEBIAN
+          cp -R "$APP" build/deb/Applications/CKernel.app
+          cat > build/deb/DEBIAN/control <<'CTL'
+          Package: com.rev.ckernel
+          Name: CKernel
+          Version: 3.0.10
+          Architecture: iphoneos-arm64e
+          Description: CKernel
+          Maintainer: rev
+          Author: rev
+          Section: Tweaks
+          Depends: firmware (>= 15.0)
+          CTL
+          cat > build/deb/DEBIAN/postinst <<'PI'
+          #!/bin/sh
+          uicache -a
+          killall -9 SpringBoard 2>/dev/null || true
+          exit 0
+          PI
+          chmod +x build/deb/DEBIAN/postinst
+          dpkg-deb -b build/deb build/CKernel.deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CKernel-deb
+          path: CKernel/build/*.deb
